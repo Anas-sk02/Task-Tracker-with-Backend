@@ -22,13 +22,37 @@ export async function POST(req: Request) {
 
   const { name, email, password } = parsed.data;
   const emailNorm = email.toLowerCase();
+  const RESEND_COOLDOWN_MS = 60 * 1000;
 
   try {
-    const existing = await prisma.user.findUnique({
-      where: { email: emailNorm },
-    });
+    const [existing, pending] = await Promise.all([
+      prisma.user.findUnique({
+        where: { email: emailNorm },
+      }),
+      prisma.pendingSignup.findUnique({
+        where: { email: emailNorm },
+        select: { otpSentAt: true },
+      }),
+    ]);
+
     if (existing) {
       return NextResponse.json({ error: "User already exists" }, { status: 409 });
+    }
+
+    if (pending) {
+      const elapsed = Date.now() - new Date(pending.otpSentAt).getTime();
+      if (elapsed < RESEND_COOLDOWN_MS) {
+        const retryAfter = Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000);
+        return NextResponse.json(
+          {
+            error: `Please wait ${retryAfter}s before requesting a new OTP`,
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(retryAfter) },
+          },
+        );
+      }
     }
 
     const otp = createOtpCode();
